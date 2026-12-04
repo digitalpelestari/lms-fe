@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from "react-router-dom";
-import axiosInstance from "axios"; 
+import axiosInstance from "axios";
+import { useDebounce } from "../hooks/useDebounce";
 import { 
     BookOpen, 
     LogOut, 
@@ -63,6 +64,8 @@ export default function Dashboard() {
     const [isViewingParticipants, setIsViewingParticipants] = useState(false);
     const [participants, setParticipants] = useState<Participant[]>([]);
     const [participantMessage, setParticipantMessage] = useState<string>('');
+    const [participantQuery, setParticipantQuery] = useState("");
+    const debouncedParticipantQuery = useDebounce(participantQuery, 300);
 
     // 🛡️ State Khusus Admin: Tambah Instruktur Bulk
     const [isAddInstructorModalOpen, setIsAddInstructorModalOpen] = useState(false);
@@ -254,12 +257,18 @@ export default function Dashboard() {
     const userLevel = user?.level || "ABB"; 
 
     const filteredCourses = courses.filter(course => {
-        const matchesSearch = course.title.toLowerCase().includes(searchQuery.toLowerCase());
+        const matchesSearch = course.title.toLowerCase().includes(searchQuery.trim().toLowerCase());
         if (isStudent && userLevel === 'ABB' && course.level === 'AKBB') {
             return false;
         }
         return matchesSearch;
     });
+
+    const participantKeyword = debouncedParticipantQuery.trim().toLowerCase();
+    const filteredParticipants = participants.filter(p =>
+        (p.name || '').toLowerCase().includes(participantKeyword) ||
+        String(p.nik || '').toLowerCase().includes(participantKeyword)
+    );
 
     const getCourseGradient = (courseId: number) => {
         const index = (Number(courseId) - 1) % 3;
@@ -498,20 +507,34 @@ export default function Dashboard() {
                 {/* ================= VIEWPORT COMPONENT: INSTRUKTUR & ADMIN (DAFTAR KELAS) ================= */}
                 {(isAdmin || (isInstructor && !isViewingParticipants)) && (
                     <div className="flex flex-col gap-4">
-                        <div className="border-b border-slate-200 pb-3 flex justify-between items-center">
+                        <div className="border-b border-slate-200 pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
                             <h2 className="text-sm font-bold text-slate-900 tracking-wider uppercase flex items-center gap-2">
                                 <Settings size={16} className="text-indigo-600 flex-shrink-0" />
                                 {isAdmin ? "Manajemen Seluruh Kelas LMS" : "Manajemen Kelas Aktif Anda"}
                             </h2>
+
+                            <div className="relative w-full sm:w-72">
+                                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                                <input
+                                    type="text"
+                                    aria-label="Cari kelas"
+                                    placeholder="Cari nama kelas..."
+                                    value={searchQuery}
+                                    onChange={(e) => setSearchQuery(e.target.value)}
+                                    className="w-full h-9 pl-9 pr-4 bg-white border border-slate-200 rounded-xl text-xs font-medium focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/20 transition shadow-2xs"
+                                />
+                            </div>
                         </div>
-                        
-                        {courses.length === 0 ? (
+
+                        {filteredCourses.length === 0 ? (
                             <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-8 sm:p-12 text-center text-slate-400 text-xs font-medium shadow-2xs">
-                                Belum ada kelas pelatihan yang terdaftar di sistem.
+                                {courses.length === 0
+                                    ? "Belum ada kelas pelatihan yang terdaftar di sistem."
+                                    : `Tidak ada kelas yang cocok dengan kata kunci "${searchQuery}".`}
                             </div>
                         ) : (
                             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
-                                {courses.map((course) => (
+                                {filteredCourses.map((course) => (
                                     <div 
                                         key={course.id} 
                                         className="bg-white border border-slate-200/80 rounded-2xl shadow-xs flex flex-col justify-between group overflow-hidden"
@@ -600,6 +623,18 @@ export default function Dashboard() {
                             </div>
                         )}
 
+                        <div className="relative w-full sm:w-72">
+                            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                            <input
+                                type="text"
+                                aria-label="Cari peserta"
+                                placeholder="Cari nama / NIK peserta..."
+                                value={participantQuery}
+                                onChange={(e) => setParticipantQuery(e.target.value)}
+                                className="w-full h-9 pl-9 pr-4 bg-white border border-slate-200 rounded-xl text-xs font-medium focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/20 transition shadow-2xs"
+                            />
+                        </div>
+
                         <div className="overflow-x-auto border border-slate-100 rounded-xl">
                             <table className="w-full text-left border-collapse text-xs min-w-[600px]">
                                 <thead>
@@ -612,12 +647,16 @@ export default function Dashboard() {
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-100 font-medium text-slate-700 bg-white">
-                                    {participants.length === 0 ? (
+                                    {filteredParticipants.length === 0 ? (
                                         <tr>
-                                            <td colSpan={5} className="text-center py-10 text-slate-400 italic">Belum ada data peserta terdaftar.</td>
+                                            <td colSpan={5} className="text-center py-10 text-slate-400 italic">
+                                                {participants.length === 0
+                                                    ? "Belum ada data peserta terdaftar."
+                                                    : `Tidak ada peserta yang cocok dengan kata kunci "${debouncedParticipantQuery}".`}
+                                            </td>
                                         </tr>
                                     ) : (
-                                        participants.map((p) => (
+                                        filteredParticipants.map((p) => (
                                             <tr key={p.id} className="hover:bg-slate-50/50 transition">
                                                 <td className="p-3 font-bold text-slate-900">{p.name}</td>
                                                 <td className="p-3 font-mono text-slate-500 tracking-wider">{p.nik || '-'}</td>
