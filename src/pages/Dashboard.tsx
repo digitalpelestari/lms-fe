@@ -12,7 +12,6 @@ import {
     Settings,
     Search,
     Bookmark,
-    CheckCircle,
     Clock,
     Trash2,
     KeyRound,
@@ -412,19 +411,12 @@ export default function Dashboard() {
 
                 {/* 3. ANALYTICS QUICK STATS CARD (UNTUK PELAJAR) */}
                 {isStudent && (
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
                         <div className="bg-white border border-slate-200/60 rounded-2xl p-4 flex items-center gap-4 shadow-xs">
                             <div className="w-10 h-10 bg-indigo-50 rounded-xl flex items-center justify-center text-indigo-600 flex-shrink-0"><Bookmark size={18} /></div>
                             <div>
                                 <span className="block text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-400 font-mono">Kelas Tersedia</span>
                                 <span className="text-lg sm:text-xl font-extrabold text-slate-900 leading-tight">{filteredCourses.length} Kelas</span>
-                            </div>
-                        </div>
-                        <div className="bg-white border border-slate-200/60 rounded-2xl p-4 flex items-center gap-4 shadow-xs">
-                            <div className="w-10 h-10 bg-emerald-50 rounded-xl flex items-center justify-center text-emerald-600 flex-shrink-0"><CheckCircle size={18} /></div>
-                            <div>
-                                <span className="block text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-400 font-mono">Selesai Uji</span>
-                                <span className="text-lg sm:text-xl font-extrabold text-slate-900 leading-tight">85% Progres</span>
                             </div>
                         </div>
                         <div className="bg-white border border-slate-200/60 rounded-2xl p-4 flex items-center gap-4 shadow-xs">
