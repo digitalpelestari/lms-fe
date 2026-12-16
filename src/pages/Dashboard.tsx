@@ -484,8 +484,7 @@ export default function Dashboard() {
                                         </div>
 
                                         <div className="p-4 sm:p-5 pt-0">
-                                            <div className="pt-3 border-t border-slate-100 flex justify-between items-center text-[10px] text-slate-400 font-medium">
-                                                <span className="truncate pr-2 capitalize">Instruktur: {course.instructor_name || course.instructor || "Tim Teknis"}</span>
+                                            <div className="pt-3 border-t border-slate-100 flex justify-end items-center text-[10px] text-slate-400 font-medium">
                                                 <span className="text-indigo-600 font-bold tracking-tight flex-shrink-0 group-hover:translate-x-0.5 transition-transform duration-200">Buka Kelas →</span>
                                             </div>
                                         </div>
