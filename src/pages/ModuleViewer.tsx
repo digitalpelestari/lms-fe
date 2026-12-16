@@ -14,7 +14,8 @@ import {
     X,
     Check,
     ImageIcon,
-    ExternalLink
+    ExternalLink,
+    Lock
 } from 'lucide-react';
 
 interface SubModule {
@@ -49,6 +50,34 @@ interface QuizQuestion {
     answer: 'a' | 'b' | 'c' | 'd'; 
 }
 
+const PASSING_SCORE = 70;
+
+const parseQuizQuestions = (subModule: SubModule | null): QuizQuestion[] => {
+    if (!subModule || subModule.type !== 'Kuis') return [];
+    try {
+        let rawData = subModule.file_url;
+
+        while (typeof rawData === 'string') {
+            if (!rawData.trim()) break;
+            rawData = JSON.parse(rawData);
+        }
+
+        if (Array.isArray(rawData)) {
+            return rawData as QuizQuestion[];
+        }
+    } catch (e) {
+        console.error("Gagal melakukan deep parsing data kuis:", e);
+    }
+    return [];
+};
+
+// Pre-test dikenali dari judul kuis: "pre test", "pre-test", atau "pretest"
+const isPreTest = (subModule: SubModule) =>
+    subModule.type === 'Kuis' && /\bpre[\s_-]*test/i.test(subModule.title || '');
+
+const hasPassedQuiz = (subModule: SubModule) =>
+    (Number(subModule.user_quiz_score) || 0) >= PASSING_SCORE;
+
 export default function ModuleViewer() {
     const { id } = useParams<{ id: string }>();
     const navigate = useNavigate();
@@ -64,6 +93,8 @@ export default function ModuleViewer() {
     const [selectedAnswer, setSelectedAnswer] = useState<string>("");
     const [quizScore, setQuizScore] = useState<number>(0);
     const [quizSubmitted, setQuizSubmitted] = useState<boolean>(false);
+    // Mode latihan: kuis yang sudah lulus dikerjakan ulang tanpa mengirim nilai ke server
+    const [isPracticeMode, setIsPracticeMode] = useState<boolean>(false);
     const [isSavingProgress, setIsSavingProgress] = useState<boolean>(false);
 
     const checkIsCompleted = (status: any) => {
@@ -143,27 +174,28 @@ export default function ModuleViewer() {
         }
     };
 
-    const getQuizQuestions = (): QuizQuestion[] => {
-        if (!activeSubModule || activeSubModule.type !== 'Kuis') return [];
-        try {
-            let rawData = activeSubModule.file_url;
+    const questions = parseQuizQuestions(activeSubModule);
+    const currentQuestion: QuizQuestion | undefined = questions[currentQuestionIndex];
 
-            while (typeof rawData === 'string') {
-                if (!rawData.trim()) break;
-                rawData = JSON.parse(rawData);
-            }
+    // Pre-test yang belum lulus dan punya soal akan mengunci semua pre-test setelahnya (lintas bab)
+    const preTests = topicGroups.flatMap(group => group.subModules).filter(isPreTest);
+    const firstUnpassedIndex = preTests.findIndex(
+        sub => !hasPassedQuiz(sub) && parseQuizQuestions(sub).length > 0
+    );
 
-            if (Array.isArray(rawData)) {
-                return rawData as QuizQuestion[];
-            }
-        } catch (e) {
-            console.error("Gagal melakukan deep parsing data kuis:", e);
-        }
-        return [];
+    const getBlockingPreTest = (subModule: SubModule): SubModule | null => {
+        if (firstUnpassedIndex === -1) return null;
+        const index = preTests.findIndex(sub => sub.id === subModule.id);
+        return index > firstUnpassedIndex ? preTests[firstUnpassedIndex] : null;
     };
 
-    const questions = getQuizQuestions();
-    const currentQuestion: QuizQuestion | undefined = questions[currentQuestionIndex];
+    const startQuiz = (practice: boolean) => {
+        setIsPracticeMode(practice);
+        setQuizSubmitted(false);
+        setQuizScore(0);
+        setCurrentQuestionIndex(0);
+        setSelectedAnswer("");
+    };
 
     const handleNextQuizQuestion = async () => {
         if (!selectedAnswer || !currentQuestion) return;
@@ -171,14 +203,14 @@ export default function ModuleViewer() {
         let isAnswerCorrect = selectedAnswer === currentQuestion.answer.toLowerCase();
         let finalCorrectCount = quizScore + (isAnswerCorrect ? 1 : 0);
 
-        if (isAnswerCorrect) {
-            setQuizScore(prev => prev + 1);
-        }
-
-        setSelectedAnswer("");
-
         if (currentQuestionIndex < questions.length - 1) {
+            setQuizScore(finalCorrectCount);
+            setSelectedAnswer("");
             setCurrentQuestionIndex(prev => prev + 1);
+        } else if (isPracticeMode) {
+            setQuizScore(finalCorrectCount);
+            setSelectedAnswer("");
+            setQuizSubmitted(true);
         } else {
             setIsSavingProgress(true);
             const token = localStorage.getItem("token");
@@ -191,6 +223,9 @@ export default function ModuleViewer() {
                     { headers: { Authorization: `Bearer ${token}` } }
                 );
 
+                // Skor baru dicatat setelah server menerima, agar kirim ulang tidak menghitung dua kali
+                setQuizScore(finalCorrectCount);
+                setSelectedAnswer("");
                 setQuizSubmitted(true);
 
                 await axios.post(`https://api.pelestari.id/api/courses/sub-module/${activeSubModule!.id}/complete`, {}, {
@@ -207,6 +242,10 @@ export default function ModuleViewer() {
             }
         }
     };
+
+    const savedScore = Number(activeSubModule?.user_quiz_score) || 0;
+    const displayedScore = quizSubmitted ? Math.round((quizScore / questions.length) * 100) : savedScore;
+    const isPassingScore = displayedScore >= PASSING_SCORE;
 
     if (isLoading) {
         return (
@@ -284,30 +323,40 @@ export default function ModuleViewer() {
                                             {group.subModules.map((sub) => {
                                                 const isActive = activeSubModule?.id === sub.id;
                                                 const isCompleted = checkIsCompleted(sub.isCompleted);
+                                                const blockingPreTest = getBlockingPreTest(sub);
                                                 
                                                 return (
                                                     <button
                                                         key={sub.id}
+                                                        disabled={!!blockingPreTest}
                                                         onClick={() => {
                                                             setActiveSubModule(sub);
-                                                            setQuizSubmitted(false);
-                                                            setCurrentQuestionIndex(0);
-                                                            setQuizScore(0);
-                                                            setSelectedAnswer("");
+                                                            startQuiz(false);
                                                             setIsSidebarMobileOpen(false);
                                                         }}
                                                         className={`w-full text-left p-2 rounded-md text-[11px] font-medium transition flex items-center gap-2 ${
-                                                            isActive 
+                                                            blockingPreTest
+                                                            ? 'text-slate-400 bg-slate-50 cursor-not-allowed'
+                                                            : isActive 
                                                             ? 'text-indigo-600 bg-indigo-50 font-bold' 
                                                             : 'text-slate-500 hover:text-slate-800 hover:bg-slate-50/60'
                                                         }`}
                                                     >
-                                                        {isCompleted ? (
+                                                        {blockingPreTest ? (
+                                                            <Lock size={13} className="text-slate-400 flex-shrink-0" />
+                                                        ) : isCompleted ? (
                                                             <CheckCircle2 size={13} className="text-emerald-500 flex-shrink-0" />
                                                         ) : (
                                                             <Circle size={13} className="text-slate-300 flex-shrink-0" />
                                                         )}
-                                                        <span className="truncate">{sub.title}</span>
+                                                        <span className="min-w-0 flex-1">
+                                                            <span className="block truncate">{sub.title}</span>
+                                                            {blockingPreTest && (
+                                                                <span className="block text-[10px] font-normal leading-snug text-slate-500">
+                                                                    Lulus {blockingPreTest.title} dulu (minimal {PASSING_SCORE})
+                                                                </span>
+                                                            )}
+                                                        </span>
                                                     </button>
                                                 );
                                             })}
@@ -410,13 +459,13 @@ export default function ModuleViewer() {
                                                 Evaluasi kuis ini belum dikonfigurasi bank soal oleh instruktur.
                                             </div>
                                         ) : (
-                                            (!checkIsCompleted(activeSubModule.isCompleted) || 
-                                            (checkIsCompleted(activeSubModule.isCompleted) && (activeSubModule.user_quiz_score || 0) < 70)) 
+                                            (isPracticeMode || !checkIsCompleted(activeSubModule.isCompleted) || savedScore < PASSING_SCORE)
                                             && !quizSubmitted && currentQuestion
                                         ) ? (
                                             <>
                                                 <div className="mb-3 flex justify-between items-center text-[10px] font-bold text-indigo-600 font-mono border-b border-slate-100 pb-2">
                                                     <span>PERTANYAAN {currentQuestionIndex + 1} DARI {questions.length}</span>
+                                                    {isPracticeMode && <span className="text-amber-600">MODE LATIHAN</span>}
                                                 </div>
                                                 
                                                 <h3 className="font-bold text-xs sm:text-sm text-slate-900 mb-3 leading-relaxed">
@@ -495,38 +544,45 @@ export default function ModuleViewer() {
                                         ) : (
                                             <div className="p-2 text-center space-y-4">
                                                 <div className={`w-12 h-12 rounded-full flex items-center justify-center mx-auto text-xl font-bold mb-4 ${ 
-                                                    (quizSubmitted ? Math.round((quizScore / questions.length) * 100) : (activeSubModule.user_quiz_score || 0)) >= 70 
+                                                    isPassingScore 
                                                     ? 'bg-emerald-50 text-emerald-600' 
                                                     : 'bg-amber-50 text-amber-600'
                                                 }`}>
-                                                    {(quizSubmitted ? Math.round((quizScore / questions.length) * 100) : (activeSubModule.user_quiz_score || 0)) >= 70 ? '✓' : '!'}
+                                                    {isPassingScore ? '✓' : '!'}
                                                 </div>
                                                 
                                                 <div>
                                                     <h4 className="font-bold text-sm text-slate-900">
-                                                        {(quizSubmitted ? Math.round((quizScore / questions.length) * 100) : (activeSubModule.user_quiz_score || 0)) >= 70 
+                                                        {isPracticeMode
+                                                            ? "Latihan Selesai"
+                                                            : isPassingScore 
                                                             ? "Evaluasi Selesai Dilaksanakan!" 
                                                             : "Hasil Evaluasi Kurang"}
                                                     </h4>
                                                     <p className="text-[11px] text-slate-400 mt-1">
-                                                        {(quizSubmitted ? Math.round((quizScore / questions.length) * 100) : (activeSubModule.user_quiz_score || 0)) >= 70 
+                                                        {isPracticeMode
+                                                            ? `Skor latihan ini tidak disimpan. Nilai Anda tetap ${savedScore}.`
+                                                            : isPassingScore 
                                                             ? "Seluruh data jawaban telah terekam aman." 
                                                             : "Skor Anda di bawah KKM (70). Silakan lakukan remedial untuk memperbaiki nilai."}
                                                     </p>
                                                 </div>
 
                                                 <div className="p-3 bg-slate-50 border border-slate-100 rounded-xl font-mono text-xs font-bold text-indigo-600 inline-block mb-4">
-                                                    SKOR ANDA: {quizSubmitted ? Math.round((quizScore / questions.length) * 100) : (activeSubModule.user_quiz_score || 0)} / 100
+                                                    SKOR ANDA: {displayedScore} / 100
                                                 </div>
 
-                                                {(quizSubmitted ? Math.round((quizScore / questions.length) * 100) : (activeSubModule.user_quiz_score || 0)) < 70 && (
+                                                {isPracticeMode || isPassingScore ? (
                                                     <button 
-                                                        onClick={() => { 
-                                                            setQuizSubmitted(false); 
-                                                            setQuizScore(0); 
-                                                            setCurrentQuestionIndex(0); 
-                                                            setSelectedAnswer("");
-                                                        }}
+                                                        onClick={() => startQuiz(true)}
+                                                        disabled={isSavingProgress}
+                                                        className="block mx-auto px-6 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold text-xs rounded-xl shadow-md transition cursor-pointer"
+                                                    >
+                                                        Kerjakan Lagi
+                                                    </button>
+                                                ) : (
+                                                    <button 
+                                                        onClick={() => startQuiz(false)}
                                                         className="block mx-auto px-6 py-2 bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs rounded-xl shadow-md transition cursor-pointer"
                                                     >
                                                         Mulai Remedial
