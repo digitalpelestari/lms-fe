@@ -1,6 +1,10 @@
 {
   "rewrites": [
     {
+      "source": "/materi-pdf/:id",
+      "destination": "https://api.pelestari.id/api/materials/stream/:id"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { 
@@ -50,7 +50,13 @@ interface QuizQuestion {
     answer: 'a' | 'b' | 'c' | 'd'; 
 }
 
+// Dimuat hanya saat materi PDF dibuka, supaya halaman lain tetap ringan
+const PdfViewer = lazy(() => import('../components/PdfViewer'));
+
 const PASSING_SCORE = 70;
+
+// PPT otomatis selesai setelah dibuka selama ini (detik)
+const PPT_COMPLETE_SECONDS = 10;
 
 const parseQuizQuestions = (subModule: SubModule | null): QuizQuestion[] => {
     if (!subModule || subModule.type !== 'Kuis') return [];
@@ -71,12 +77,8 @@ const parseQuizQuestions = (subModule: SubModule | null): QuizQuestion[] => {
     return [];
 };
 
-// Pre-test dikenali dari judul kuis: "pre test", "pre-test", atau "pretest"
-const isPreTest = (subModule: SubModule) =>
-    subModule.type === 'Kuis' && /\bpre[\s_-]*test/i.test(subModule.title || '');
-
-const hasPassedQuiz = (subModule: SubModule) =>
-    (Number(subModule.user_quiz_score) || 0) >= PASSING_SCORE;
+// Jenis materi yang dibuka berurutan. Kuis dan pre-test selalu bebas dibuka
+const SEQUENTIAL_TYPES: SubModule['type'][] = ['PDF', 'PPT', 'Video'];
 
 export default function ModuleViewer() {
     const { id } = useParams<{ id: string }>();
@@ -96,6 +98,15 @@ export default function ModuleViewer() {
     // Mode latihan: kuis yang sudah lulus dikerjakan ulang tanpa mengirim nilai ke server
     const [isPracticeMode, setIsPracticeMode] = useState<boolean>(false);
     const [isSavingProgress, setIsSavingProgress] = useState<boolean>(false);
+
+    // PDF yang gagal dimuat diganti pesan + tombol buka dan tandai selesai manual
+    const [failedPdfId, setFailedPdfId] = useState<string | number | null>(null);
+    // Jika penyimpanan otomatis gagal, tombol manual dimunculkan untuk materi ini
+    const [failedSaveId, setFailedSaveId] = useState<string | number | null>(null);
+    // PPT yang penampilnya sudah selesai dimuat; hitungan detik dimulai dari sini
+    const [loadedPptId, setLoadedPptId] = useState<string | number | null>(null);
+    const [scrollArea, setScrollArea] = useState<HTMLElement | null>(null);
+    const autoCompletingIds = useRef(new Set<string | number>());
 
     const checkIsCompleted = (status: any) => {
         return status === true || status === 1 || status === '1' || status === 'true';
@@ -134,10 +145,10 @@ export default function ModuleViewer() {
                     setActiveSubModule(normalizedData[0].subModules[0]);
                 }
             } else if (activeSubModule) {
-                const currentUpdated = normalizedData
+                // Pakai nilai terbaru, agar siswa yang sudah pindah materi tidak ditarik kembali
+                setActiveSubModule(current => normalizedData
                     .flatMap((g: any) => g.subModules)
-                    .find((s: any) => String(s.id) === String(activeSubModule.id));
-                if (currentUpdated) setActiveSubModule(currentUpdated);
+                    .find((s: any) => String(s.id) === String(current?.id)) || current);
             }
             setIsLoading(false);
         })
@@ -158,13 +169,48 @@ export default function ModuleViewer() {
             await axios.post(`https://api.pelestari.id/api/courses/sub-module/${subModuleId}/complete`, {}, {
                 headers: { Authorization: `Bearer ${token}` }
             });
+            setFailedSaveId(null);
             fetchCourseData();
         } catch (err) {
             console.error("Gagal merekam progres belajar:", err);
+            setFailedSaveId(subModuleId);
         } finally {
             setIsSavingProgress(false);
         }
     };
+
+    // Dipakai PDF (di-scroll sampai akhir) dan PPT (dibuka beberapa detik)
+    const autoCompleteMaterial = async (subModule: SubModule) => {
+        if (checkIsCompleted(subModule.isCompleted) || autoCompletingIds.current.has(subModule.id)) return;
+        autoCompletingIds.current.add(subModule.id);
+        await markMaterialAsComplete(subModule.id);
+        autoCompletingIds.current.delete(subModule.id);
+    };
+
+    // Setiap pindah materi, mulai lagi dari atas
+    useEffect(() => {
+        scrollArea?.scrollTo(0, 0);
+    }, [activeSubModule?.id, scrollArea]);
+
+    const isAutoPpt = activeSubModule?.type === 'PPT' && failedSaveId !== activeSubModule.id;
+    const isPptTimerRunning = isAutoPpt
+        && loadedPptId === activeSubModule.id
+        && !checkIsCompleted(activeSubModule.isCompleted);
+
+    useEffect(() => {
+        if (!isPptTimerRunning || !activeSubModule) return;
+        let seconds = 0;
+        const timer = setInterval(() => {
+            // Berhenti menghitung saat siswa membuka tab lain
+            if (document.hidden) return;
+            seconds += 1;
+            if (seconds >= PPT_COMPLETE_SECONDS) {
+                clearInterval(timer);
+                autoCompleteMaterial(activeSubModule);
+            }
+        }, 1000);
+        return () => clearInterval(timer);
+    }, [isPptTimerRunning, activeSubModule?.id]);
 
     const toggleGroup = (groupId: string) => {
         if (openGroupIds.includes(groupId)) {
@@ -177,16 +223,17 @@ export default function ModuleViewer() {
     const questions = parseQuizQuestions(activeSubModule);
     const currentQuestion: QuizQuestion | undefined = questions[currentQuestionIndex];
 
-    // Pre-test yang belum lulus dan punya soal akan mengunci semua pre-test setelahnya (lintas bab)
-    const preTests = topicGroups.flatMap(group => group.subModules).filter(isPreTest);
-    const firstUnpassedIndex = preTests.findIndex(
-        sub => !hasPassedQuiz(sub) && parseQuizQuestions(sub).length > 0
-    );
+    // Materi pertama yang belum selesai mengunci materi setelahnya (lintas bab)
+    const materials = topicGroups
+        .flatMap(group => group.subModules)
+        .filter(sub => SEQUENTIAL_TYPES.includes(sub.type));
+    const firstUnfinished = materials.find(sub => !checkIsCompleted(sub.isCompleted));
 
-    const getBlockingPreTest = (subModule: SubModule): SubModule | null => {
-        if (firstUnpassedIndex === -1) return null;
-        const index = preTests.findIndex(sub => sub.id === subModule.id);
-        return index > firstUnpassedIndex ? preTests[firstUnpassedIndex] : null;
+    // Materi yang sudah selesai tetap bisa dibuka lagi kapan saja
+    const getBlockingMaterial = (subModule: SubModule): SubModule | null => {
+        if (!firstUnfinished || firstUnfinished.id === subModule.id) return null;
+        if (!SEQUENTIAL_TYPES.includes(subModule.type) || checkIsCompleted(subModule.isCompleted)) return null;
+        return firstUnfinished;
     };
 
     const startQuiz = (practice: boolean) => {
@@ -246,6 +293,13 @@ export default function ModuleViewer() {
     const savedScore = Number(activeSubModule?.user_quiz_score) || 0;
     const displayedScore = quizSubmitted ? Math.round((quizScore / questions.length) * 100) : savedScore;
     const isPassingScore = displayedScore >= PASSING_SCORE;
+
+    const isPdfFailed = activeSubModule?.type === 'PDF' && failedPdfId === activeSubModule.id;
+    // Card PDF memanjang mengikuti isinya; materi lain tetap setinggi layar
+    const isPdfView = activeSubModule?.type === 'PDF' && !isPdfFailed;
+    const isAutoPdf = activeSubModule?.type === 'PDF'
+        && !isPdfFailed
+        && failedSaveId !== activeSubModule.id;
 
     if (isLoading) {
         return (
@@ -323,26 +377,27 @@ export default function ModuleViewer() {
                                             {group.subModules.map((sub) => {
                                                 const isActive = activeSubModule?.id === sub.id;
                                                 const isCompleted = checkIsCompleted(sub.isCompleted);
-                                                const blockingPreTest = getBlockingPreTest(sub);
+                                                const blockingMaterial = getBlockingMaterial(sub);
                                                 
                                                 return (
                                                     <button
                                                         key={sub.id}
-                                                        disabled={!!blockingPreTest}
+                                                        disabled={!!blockingMaterial}
                                                         onClick={() => {
                                                             setActiveSubModule(sub);
                                                             startQuiz(false);
+                                                            if (sub.id !== activeSubModule?.id) setLoadedPptId(null);
                                                             setIsSidebarMobileOpen(false);
                                                         }}
                                                         className={`w-full text-left p-2 rounded-md text-[11px] font-medium transition flex items-center gap-2 ${
-                                                            blockingPreTest
+                                                            blockingMaterial
                                                             ? 'text-slate-400 bg-slate-50 cursor-not-allowed'
                                                             : isActive 
                                                             ? 'text-indigo-600 bg-indigo-50 font-bold' 
                                                             : 'text-slate-500 hover:text-slate-800 hover:bg-slate-50/60'
                                                         }`}
                                                     >
-                                                        {blockingPreTest ? (
+                                                        {blockingMaterial ? (
                                                             <Lock size={13} className="text-slate-400 flex-shrink-0" />
                                                         ) : isCompleted ? (
                                                             <CheckCircle2 size={13} className="text-emerald-500 flex-shrink-0" />
@@ -351,9 +406,9 @@ export default function ModuleViewer() {
                                                         )}
                                                         <span className="min-w-0 flex-1">
                                                             <span className="block truncate">{sub.title}</span>
-                                                            {blockingPreTest && (
+                                                            {blockingMaterial && (
                                                                 <span className="block text-[10px] font-normal leading-snug text-slate-500">
-                                                                    Lulus {blockingPreTest.title} dulu (minimal {PASSING_SCORE})
+                                                                    Selesaikan {blockingMaterial.title} dulu
                                                                 </span>
                                                             )}
                                                         </span>
@@ -369,11 +424,18 @@ export default function ModuleViewer() {
                 </aside>
 
                 {/* AREA UTAMA KANAN */}
-                <main className="flex-1 bg-slate-100 flex flex-col overflow-y-auto p-2 sm:p-6 w-full">
+                <main
+                    ref={setScrollArea}
+                    className={`flex-1 bg-slate-100 flex flex-col overflow-y-auto p-2 sm:p-6 w-full ${isPdfView ? '[scrollbar-gutter:stable]' : ''}`}
+                >
                     {activeSubModule ? (
-                        <div className="bg-white rounded-xl md:rounded-2xl border border-slate-200 shadow-xs p-3 sm:p-6 flex flex-col flex-1 min-h-[calc(100vh-8.5rem)] md:min-h-[500px]">
+                        <div className={`bg-white rounded-xl md:rounded-2xl border border-slate-200 shadow-xs p-3 sm:p-6 flex flex-col min-h-[calc(100vh-8.5rem)] ${isPdfView ? 'flex-none' : 'flex-1 md:min-h-[500px]'}`}>
                             
-                            <div className="mb-3 sm:mb-4 border-b border-slate-100 pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className={`border-b border-slate-100 pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                                isPdfView
+                                ? 'sticky -top-2 sm:-top-6 z-10 bg-white rounded-t-xl md:rounded-t-2xl -mx-3 -mt-3 px-3 pt-3 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pt-4 mb-3 sm:mb-4'
+                                : 'mb-3 sm:mb-4'
+                            }`}>
                                 <div className="min-w-0">
                                     <span className="text-[9px] font-bold px-1.5 py-0.5 bg-slate-100 border text-slate-600 font-mono uppercase rounded">
                                         Format: {activeSubModule.type}
@@ -383,7 +445,7 @@ export default function ModuleViewer() {
 
                                 <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
                                     {/* 📄 TOMBOL TAMBAHAN BUKA TAB BARU KHUSUS PDF & PPT */}
-                                    {['PDF', 'PPT'].includes(activeSubModule.type) && (
+                                    {['PDF', 'PPT'].includes(activeSubModule.type) && !isPdfFailed && (
                                         <a
                                             href={activeSubModule.file_url}
                                             target="_blank"
@@ -396,7 +458,22 @@ export default function ModuleViewer() {
                                         </a>
                                     )}
 
-                                    {!checkIsCompleted(activeSubModule.isCompleted) && ['PDF', 'PPT', 'Video'].includes(activeSubModule.type) && (
+                                    {['PDF', 'PPT'].includes(activeSubModule.type) && checkIsCompleted(activeSubModule.isCompleted) && (
+                                        <span role="status" className="text-[11px] font-bold text-emerald-700 flex items-center gap-1">
+                                            <CheckCircle2 size={13} />
+                                            Selesai
+                                        </span>
+                                    )}
+
+                                    {!checkIsCompleted(activeSubModule.isCompleted) && (isAutoPdf || isAutoPpt) && (
+                                        <span className="text-[11px] font-medium text-slate-500">
+                                            {isAutoPpt
+                                                ? `Otomatis selesai setelah ${PPT_COMPLETE_SECONDS} detik`
+                                                : "Scroll sampai akhir untuk menyelesaikan"}
+                                        </span>
+                                    )}
+
+                                    {!checkIsCompleted(activeSubModule.isCompleted) && !isAutoPdf && !isPdfFailed && !isAutoPpt && ['PDF', 'PPT', 'Video'].includes(activeSubModule.type) && (
                                         <button
                                             onClick={() => markMaterialAsComplete(activeSubModule.id)}
                                             disabled={isSavingProgress}
@@ -430,21 +507,58 @@ export default function ModuleViewer() {
 </video>
                                 )}
 
-                                {/* 🚀 PERBAIKAN UTAMA EMBED PDF UNTUK HP */}
-                                {activeSubModule.type === 'PDF' && (
-                                    <div className="w-full h-full min-h-[450px] sm:min-h-[550px] flex flex-col relative">
-                                        <iframe 
+                                {activeSubModule.type === 'PDF' && !isPdfFailed && (
+                                    <Suspense fallback={<p className="text-xs font-medium text-slate-500 animate-pulse">Memuat PDF...</p>}>
+                                        <PdfViewer
                                             key={activeSubModule.id}
-                                            src={`https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(activeSubModule.file_url || '')}`} 
-                                            className="w-full h-full min-h-[450px] sm:min-h-[550px] border-none flex-1 bg-white"
+                                            // Lewat domain sendiri (vite.config.ts & vercel.json) agar tidak terkena CORS
+                                            url={`/materi-pdf/${activeSubModule.id}`}
                                             title={activeSubModule.title}
+                                            scrollRoot={scrollArea}
+                                            onReachEnd={() => autoCompleteMaterial(activeSubModule)}
+                                            onLoadError={() => setFailedPdfId(activeSubModule.id)}
                                         />
+                                    </Suspense>
+                                )}
+
+                                {/* Cadangan jika PDF tidak bisa dimuat langsung */}
+                                {isPdfFailed && (
+                                    <div role="alert" className="p-6 text-center max-w-sm">
+                                        <FileText size={32} className="mx-auto text-slate-400" />
+                                        <p className="mt-3 text-sm font-bold text-slate-900">PDF tidak bisa ditampilkan di sini</p>
+                                        <p className="mt-1 text-xs text-slate-500 leading-relaxed">
+                                            {checkIsCompleted(activeSubModule.isCompleted)
+                                                ? "Buka PDF di tab baru untuk membacanya lagi."
+                                                : "Buka PDF di tab baru, lalu tandai selesai setelah membacanya."}
+                                        </p>
+                                        <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                                            <a
+                                                href={activeSubModule.file_url}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="h-9 px-4 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 transition"
+                                            >
+                                                <ExternalLink size={13} />
+                                                Buka PDF
+                                            </a>
+                                            {!checkIsCompleted(activeSubModule.isCompleted) && (
+                                                <button
+                                                    onClick={() => markMaterialAsComplete(activeSubModule.id)}
+                                                    disabled={isSavingProgress}
+                                                    className="h-9 px-4 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-100 disabled:text-slate-400 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 transition cursor-pointer"
+                                                >
+                                                    <Check size={13} />
+                                                    Tandai Selesai
+                                                </button>
+                                            )}
+                                        </div>
                                     </div>
                                 )}
 
                                 {activeSubModule.type === 'PPT' && (
                                     <iframe 
                                         key={activeSubModule.id}
+                                        onLoad={() => setLoadedPptId(activeSubModule.id)}
                                         src={`https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(activeSubModule.file_url || '')}`} 
                                         className="w-full h-full min-h-[450px] sm:min-h-[550px] border-none flex-1 bg-white"
                                         title={activeSubModule.title}
